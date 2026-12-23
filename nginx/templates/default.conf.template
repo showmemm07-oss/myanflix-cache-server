@@ -419,6 +419,10 @@ server {
     # ---- Unsigned paths: images always, audio/book media only while ----
     # ---- LEGACY_UNSIGNED_MEDIA=allow (see the map at the top).       ----
     location ~* \.(m3u8|vtt)$ {
+        # The cache key has no query string, so none may reach storage either
+        # (see the note on `location /` below).
+        set $args "";
+
         if ($outside_cache_scope) { return 403; }
         if ($deny_unsigned_media) { return 403; }
 
@@ -448,6 +452,12 @@ server {
     # anything outside the bucket's served folders is refused here, never at
     # MinIO ($outside_cache_scope, see the top).
     location / {
+        # Drop any query string before asking storage. These files are cached
+        # under their path alone, so a query that changed storage's answer
+        # (?versionId=... answers "not found") would be saved as the answer
+        # for everyone who asks for the plain address.
+        set $args "";
+
         if ($outside_cache_scope) { return 403; }
         if ($deny_unsigned_media) { return 403; }
 
