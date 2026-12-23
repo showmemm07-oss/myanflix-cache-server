@@ -88,6 +88,8 @@ upstream storage_origin {
     keepalive 32;
 }
 
+js_import watch_lock from /etc/nginx/templates/watch-lock.js;
+
 server {
     listen 8080;
     server_name _;
@@ -198,6 +200,117 @@ server {
     # admin edit shows up on the next play, long enough to still absorb the
     # herd at the start of a popular title.
     #
+    # A download grant covers exactly one prepared object and ends by Premium expiry.
+    location ~ "^/offline/(?<exp>[0-9]+)/(?<sig>[\w-]+)/(?<asset>videos/[0-9a-f-]{36}/hls/offline/[0-9a-f]{64}\.mp4)$" {
+        secure_link $sig,$exp;
+        secure_link_md5 "$exp $asset ${STREAM_SIGNING_SECRET}";
+        if ($secure_link = "") { return 403; }
+        if ($secure_link = "0") { return 410; }
+        proxy_cache_valid 200 206 7d;
+        proxy_force_ranges on;
+        slice 4m;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_set_header Range $slice_range;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Real-IP "";
+        proxy_set_header Forwarded "";
+        proxy_set_header Origin "";
+        proxy_set_header Accept-Encoding "";
+        proxy_cache_background_update off;
+        proxy_cache_key "$scheme$request_method$host/movies/$asset:$slice_range";
+        proxy_pass http://storage_origin/movies/$asset;
+    }
+
+    # ---- Locked watch links: /k/<expires>/<signature>/<tier>/movies/... ----
+    #
+    # The same title as under /s/, but every video piece is AES-128 locked on
+    # the way out (watch-lock.js) and a copied link alone plays nothing. The
+    # signature says ":locked", so a /k/ address cannot be edited into an /s/
+    # one. Movie HLS only; each location repeats the checks of the /s/ ones.
+    location ~ "^/k/(?<exp>\d+)/(?<sig>[\w-]+)/(?<quality>480p|1080p)/movies/videos/(?<movie>[0-9a-f-]{36})/hls/(?<rest>(?:[\w-][\w.-]*/)*lock\.key)$" {
+        set $scope videos/$movie/hls;
+        set $lock_secret "${STREAM_SIGNING_SECRET}";
+        secure_link $sig,$exp;
+        secure_link_md5 "$exp $scope:$quality:locked ${STREAM_SIGNING_SECRET}";
+        if ($secure_link = "") { return 403; }
+        if ($secure_link = "0") { return 410; }
+
+        expires off;
+        js_content watch_lock.key;
+    }
+
+    location ~ "^/k/(?<exp>\d+)/(?<sig>[\w-]+)/(?<quality>480p|1080p)/movies/videos/(?<movie>[0-9a-f-]{36})/hls/(?<rest>.+\.(m3u8|vtt))$" {
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin * always;
+            add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Range, Content-Type" always;
+            add_header Access-Control-Max-Age 86400 always;
+            add_header Content-Length 0;
+            add_header Content-Type text/plain;
+            return 204;
+        }
+
+        set $scope videos/$movie/hls;
+        set $lock_secret "${STREAM_SIGNING_SECRET}";
+        secure_link $sig,$exp;
+        secure_link_md5 "$exp $scope:$quality:locked ${STREAM_SIGNING_SECRET}";
+        if ($movie_media_access = deny) { return 403; }
+        if ($secure_link = "") { return 403; }
+        if ($secure_link = "0") { return 410; }
+
+        expires 10s;
+        js_content watch_lock.playlist;
+    }
+
+    location ~ "^/k/(?<exp>\d+)/(?<sig>[\w-]+)/(?<quality>480p|1080p)/movies/videos/(?<movie>[0-9a-f-]{36})/hls/(?<rest>.+\.(ts|aac))$" {
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin * always;
+            add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Range, Content-Type" always;
+            add_header Access-Control-Max-Age 86400 always;
+            add_header Content-Length 0;
+            add_header Content-Type text/plain;
+            return 204;
+        }
+
+        set $scope videos/$movie/hls;
+        set $lock_secret "${STREAM_SIGNING_SECRET}";
+        secure_link $sig,$exp;
+        secure_link_md5 "$exp $scope:$quality:locked ${STREAM_SIGNING_SECRET}";
+        if ($movie_media_access = deny) { return 403; }
+        if ($secure_link = "") { return 403; }
+        if ($secure_link = "0") { return 410; }
+
+        expires 30d;
+        js_content watch_lock.piece;
+    }
+
+    # What watch-lock.js reads the unlocked files through. Same cache keys as
+    # the /s/ locations, so both kinds of link share one cached copy. They set
+    # no headers of their own, so the server's header rules apply.
+    location ^~ /_origin/text/ {
+        internal;
+        rewrite ^/_origin/text(/movies/.*)$ $1 break;
+        subrequest_output_buffer_size 4m;
+        proxy_cache_key "$scheme$request_method$host$uri";
+        proxy_cache_valid 200 10s;
+        proxy_cache_valid 404 1m;
+        proxy_pass http://storage_origin;
+    }
+
+    location ^~ /_origin/media/ {
+        internal;
+        rewrite ^/_origin/media(/movies/.*)$ $1 break;
+        # A piece is held in memory while it is locked; the largest stored
+        # ones are about 15 MB.
+        subrequest_output_buffer_size 64m;
+        proxy_cache_key "$scheme$request_method$host$uri";
+        proxy_cache_valid 200 7d;
+        proxy_cache_valid 404 1m;
+        proxy_pass http://storage_origin;
+    }
+
     # ---- Signed media: /s/<expires>/<signature>/movies/<scope>/<rest> ----
     #
     # The backend (MinioService.signedPlaybackUrl) puts the token in the

@@ -72,6 +72,25 @@ playlist's segment URIs are relative — the player inherits the prefix for
 every segment without knowing the scheme exists. The query string is still
 ignored.
 
+### Locked watch links (`/k/`)
+
+The website and the app ask the backend for locked links (`?lock=1`). Those
+start with `/k/` in place of `/s/`, and the cache locks every movie video piece
+with AES-128 as it sends it (`nginx/templates/watch-lock.js`; nothing stored is
+changed). The player gets the key from the API, so a copied link alone does not
+play. This stops copy-the-link tools and download add-ons. It is not DRM: a
+person who digs the key out of their own player can still unlock the pieces.
+
+- `lock.key` is answered only when the request already carries the key in
+  `X-Playback-Key` (the Android player hands it to itself this way).
+- A `/k/` link is signed differently from a `/s/` one, so it cannot be edited
+  into one.
+- Plain `/s/` links are still handed to app builds that do not ask for locked
+  ones. Set `PLAYBACK_LOCK_REQUIRED=true` on the backend once all are updated.
+- App downloads (`/downloads/:movieId/grant`) still use plain links.
+- Deploy this cache server **before** a backend or player that asks for locked
+  links, or playback fails until it is up.
+
 ### What the logs hold
 
 The **access log** (every request, nginx stdout) never holds a usable token:
